@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Open warm book pages -->
+    <path
+        android:fillColor="#FAF3E6"
+        android:pathData="M24,36 C34,31 46,32 54,38 C62,32 74,31 84,36 L84,72 C74,67 62,68 54,74 C46,68 34,67 24,72 Z" />
+    <!-- Spine shadow -->
+    <path
+        android:fillColor="#C66B3D"
+        android:pathData="M52,38 L56,38 L56,74 L52,74 Z" />
+    <!-- Page lines left -->
+    <path
+        android:fillColor="#D4C2AB"
+        android:pathData="M31,44 L47,46 L47,48 L31,46 Z M31,51 L47,53 L47,55 L31,53 Z M31,58 L44,59.5 L44,61.5 L31,60 Z" />
+    <!-- Page lines right -->
+    <path
+        android:fillColor="#D4C2AB"
+        android:pathData="M61,46 L77,44 L77,46 L61,48 Z M61,53 L77,51 L77,53 L61,55 Z M61,59.5 L74,58 L74,60 L61,61.5 Z" />
+    <!-- Bookmark ribbon -->
+    <path
+        android:fillColor="#6A8B6B"
+        android:pathData="M66,34 L73,34 L73,53 L69.5,49.5 L66,53 Z" />
+</vector>
