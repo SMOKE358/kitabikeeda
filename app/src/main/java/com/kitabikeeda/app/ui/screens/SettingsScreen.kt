@@ -1,6 +1,10 @@
 package com.kitabikeeda.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,13 +14,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -32,8 +41,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kitabikeeda.app.model.ReaderFontFamily
+import com.kitabikeeda.app.model.ReaderPageMode
 import com.kitabikeeda.app.model.ReaderSettings
 import com.kitabikeeda.app.model.ReaderTheme
 import com.kitabikeeda.app.ui.components.formatBytes
@@ -71,18 +85,69 @@ fun SettingsScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Text("Default Reader Style", style = MaterialTheme.typography.titleLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Default Book Style", style = MaterialTheme.typography.titleLarge)
+
+                        // Circular paper theme swatches (fits comfortably on narrow phones)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
                             ReaderTheme.entries.forEach { theme ->
+                                val selected = readerSettings.theme == theme
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.clickable { onUpdateReaderSettings { it.copy(theme = theme) } },
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(theme.backgroundHex))
+                                            .border(
+                                                width = if (selected) 2.5.dp else 1.dp,
+                                                color = if (selected) Color(theme.accentHex) else Color(theme.dividerHex),
+                                                shape = CircleShape,
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                Icons.Rounded.Check,
+                                                contentDescription = theme.label,
+                                                tint = Color(theme.accentHex),
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        } else {
+                                            Text(
+                                                "Aa",
+                                                color = Color(theme.textHex),
+                                                fontFamily = FontFamily.Serif,
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        theme.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ReaderPageMode.entries.forEach { mode ->
                                 FilterChip(
-                                    selected = readerSettings.theme == theme,
-                                    onClick = { onUpdateReaderSettings { it.copy(theme = theme) } },
-                                    label = { Text(theme.label) },
+                                    selected = readerSettings.pageMode == mode,
+                                    onClick = { onUpdateReaderSettings { it.copy(pageMode = mode) } },
+                                    label = { Text(mode.label) },
                                 )
                             }
                         }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ReaderFontFamily.entries.forEach { fam ->
                                 FilterChip(
@@ -92,12 +157,36 @@ fun SettingsScreen(
                                 )
                             }
                         }
+
                         Column {
                             Text("Font size: ${readerSettings.fontSizeSp.toInt()} sp", style = MaterialTheme.typography.labelLarge)
                             Slider(
                                 value = readerSettings.fontSizeSp,
                                 onValueChange = { v -> onUpdateReaderSettings { it.copy(fontSizeSp = v) } },
                                 valueRange = 13f..28f,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("First-line indents", style = MaterialTheme.typography.bodyLarge)
+                            Switch(
+                                checked = readerSettings.firstLineIndent,
+                                onCheckedChange = { v -> onUpdateReaderSettings { it.copy(firstLineIndent = v) } },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Chapter drop cap", style = MaterialTheme.typography.bodyLarge)
+                            Switch(
+                                checked = readerSettings.dropCap,
+                                onCheckedChange = { v -> onUpdateReaderSettings { it.copy(dropCap = v) } },
                             )
                         }
                         Row(
@@ -154,12 +243,12 @@ fun SettingsScreen(
                     ) {
                         Text("Kitabikeeda", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "v1.1.0 · $activeSourcesCount active open-access source(s)",
+                            "v1.2.0 · $activeSourcesCount active open-access source(s)",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                         )
                         Text(
-                            "Designed for calm reading from public-domain and open-access catalogs — Project Gutenberg, Open Library, Internet Archive, Standard Ebooks, and custom OPDS feeds.",
+                            "A warm, calm Android reader for public-domain and open-access books — Project Gutenberg, Open Library, Internet Archive, Standard Ebooks, and custom OPDS feeds.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

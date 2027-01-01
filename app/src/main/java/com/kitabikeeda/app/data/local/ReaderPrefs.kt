@@ -2,6 +2,7 @@ package com.kitabikeeda.app.data.local
 
 import android.content.Context
 import com.kitabikeeda.app.model.ReaderFontFamily
+import com.kitabikeeda.app.model.ReaderPageMode
 import com.kitabikeeda.app.model.ReaderSettings
 import com.kitabikeeda.app.model.ReaderTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,13 +18,20 @@ class ReaderPrefs(context: Context) {
     private fun load(): ReaderSettings {
         val themeName = prefs.getString("theme", ReaderTheme.SEPIA.name)
         val fontName = prefs.getString("font_family", ReaderFontFamily.SERIF.name)
+        val modeName = prefs.getString("page_mode", ReaderPageMode.PAGED.name)
+        val rawBrightness = prefs.getFloat("brightness", -1f)
         return ReaderSettings(
             theme = ReaderTheme.entries.firstOrNull { it.name == themeName } ?: ReaderTheme.SEPIA,
-            fontSizeSp = prefs.getFloat("font_size_sp", 18f).coerceIn(13f, 30f),
-            lineHeightMultiplier = prefs.getFloat("line_height", 1.55f).coerceIn(1.2f, 2.2f),
-            horizontalPaddingDp = prefs.getInt("h_padding", 20).coerceIn(10, 40),
+            fontSizeSp = prefs.getFloat("font_size_sp", 18.5f).coerceIn(13f, 28f),
+            lineHeightMultiplier = prefs.getFloat("line_height", 1.6f).coerceIn(1.25f, 2.15f),
+            horizontalPaddingDp = prefs.getInt("h_padding", 24).coerceIn(14, 42),
             fontFamily = ReaderFontFamily.entries.firstOrNull { it.name == fontName } ?: ReaderFontFamily.SERIF,
-            justifyText = prefs.getBoolean("justify_text", false),
+            justifyText = prefs.getBoolean("justify_text", true),
+            pageMode = ReaderPageMode.entries.firstOrNull { it.name == modeName } ?: ReaderPageMode.PAGED,
+            firstLineIndent = prefs.getBoolean("first_line_indent", true),
+            dropCap = prefs.getBoolean("drop_cap", true),
+            showRunningHeader = prefs.getBoolean("running_header", true),
+            brightnessOverride = if (rawBrightness in 0.05f..1f) rawBrightness else null,
         )
     }
 
@@ -37,6 +45,11 @@ class ReaderPrefs(context: Context) {
             .putInt("h_padding", next.horizontalPaddingDp)
             .putString("font_family", next.fontFamily.name)
             .putBoolean("justify_text", next.justifyText)
+            .putString("page_mode", next.pageMode.name)
+            .putBoolean("first_line_indent", next.firstLineIndent)
+            .putBoolean("drop_cap", next.dropCap)
+            .putBoolean("running_header", next.showRunningHeader)
+            .putFloat("brightness", next.brightnessOverride ?: -1f)
             .apply()
     }
 }

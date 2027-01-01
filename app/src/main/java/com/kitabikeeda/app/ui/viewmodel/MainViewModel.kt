@@ -351,18 +351,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setReaderChapter(index: Int, resetScroll: Boolean = true) {
+    fun setReaderChapter(index: Int, resetScroll: Boolean = true, targetScrollRatio: Float = 0f) {
         val parsed = _readerState.value.parsedBook ?: return
         val clamped = index.coerceIn(0, (parsed.chapters.size - 1).coerceAtLeast(0))
         _readerState.update {
             it.copy(
                 currentChapterIndex = clamped,
-                initialScrollRatio = if (resetScroll) 0f else it.initialScrollRatio,
+                initialScrollRatio = if (resetScroll) targetScrollRatio.coerceIn(0f, 1f) else it.initialScrollRatio,
             )
         }
         val book = _readerState.value.book ?: return
         viewModelScope.launch {
-            repo.saveProgress(book, clamped, parsed.chapters.size, 0f)
+            repo.saveProgress(book, clamped, parsed.chapters.size, targetScrollRatio.coerceIn(0f, 1f))
         }
     }
 

@@ -7,11 +7,13 @@ enum class ReaderTheme(
     val mutedHex: Long,
     val accentHex: Long,
     val chromeHex: Long,
+    val dividerHex: Long,
 ) {
-    PAPER("Paper", 0xFFFBF8F3, 0xFF261E19, 0xFF7B6B5F, 0xFFB85D3B, 0xFFF3ECE1),
-    SEPIA("Sepia", 0xFFF4E8D1, 0xFF3B2B1F, 0xFF7D654E, 0xFF9F4D2C, 0xFFE9DABF),
-    DUSK("Dusk", 0xFF2B2826, 0xFFE6DED3, 0xFFA4988B, 0xFFD98E66, 0xFF23201E),
-    NIGHT("Night", 0xFF141210, 0xFFD8D0C5, 0xFF8C8177, 0xFFCF845D, 0xFF1D1A17),
+    PAPER("Paper", 0xFFFBF7F0, 0xFF241C16, 0xFF7D6D60, 0xFFB55634, 0xFFF3ECE1, 0xFFE6DCCE),
+    SEPIA("Sepia", 0xFFF2E5CE, 0xFF38271B, 0xFF7B634C, 0xFF9E4B2B, 0xFFE8D8BC, 0xFFD9C5A5),
+    SAGE("Sage", 0xFFE8EFE6, 0xFF202B22, 0xFF5E7060, 0xFF476B4B, 0xFFDBE5D8, 0xFFC7D5C4),
+    DUSK("Dusk", 0xFF292522, 0xFFE4DBD0, 0xFFA19588, 0xFFD98E66, 0xFF211E1B, 0xFF3C3530),
+    NIGHT("Night", 0xFF12100E, 0xFFD2C9BC, 0xFF887D72, 0xFFCF845D, 0xFF1A1714, 0xFF2B2622),
 }
 
 enum class ReaderFontFamily(val label: String) {
@@ -20,13 +22,23 @@ enum class ReaderFontFamily(val label: String) {
     MONO("Mono"),
 }
 
+enum class ReaderPageMode(val label: String) {
+    PAGED("Paged"),
+    SCROLL("Scroll"),
+}
+
 data class ReaderSettings(
     val theme: ReaderTheme = ReaderTheme.SEPIA,
-    val fontSizeSp: Float = 18f,
-    val lineHeightMultiplier: Float = 1.55f,
-    val horizontalPaddingDp: Int = 20,
+    val fontSizeSp: Float = 18.5f,
+    val lineHeightMultiplier: Float = 1.6f,
+    val horizontalPaddingDp: Int = 24,
     val fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
-    val justifyText: Boolean = false,
+    val justifyText: Boolean = true,
+    val pageMode: ReaderPageMode = ReaderPageMode.PAGED,
+    val firstLineIndent: Boolean = true,
+    val dropCap: Boolean = true,
+    val showRunningHeader: Boolean = true,
+    val brightnessOverride: Float? = null, // null = system brightness
 )
 
 data class Chapter(
@@ -36,7 +48,26 @@ data class Chapter(
 ) {
     val wordCount: Int
         get() = paragraphs.sumOf { it.split(Regex("\\s+")).count { w -> w.isNotBlank() } }
+
+    val readingMinutes: Int
+        get() = (wordCount / 220.0).let { if (it < 1.0) 1 else Math.round(it).toInt() }
 }
+
+data class PageBlock(
+    val text: String,
+    val isFirstParagraphOfChapter: Boolean = false,
+    val isContinuation: Boolean = false,
+)
+
+data class ReaderPage(
+    val pageIndex: Int,
+    val totalPagesInChapter: Int,
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val isChapterStart: Boolean,
+    val blocks: List<PageBlock>,
+    val wordCount: Int,
+)
 
 data class ParsedBook(
     val bookId: String,

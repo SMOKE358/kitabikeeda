@@ -123,6 +123,10 @@ private fun KitabikeedaRoot(vm: MainViewModel = viewModel()) {
                         vm.openBookDetail(book)
                         navController.navigate(NavRoutes.DETAIL)
                     },
+                    onContinueReading = { book ->
+                        vm.openReader(book)
+                        navController.navigate(NavRoutes.READER)
+                    },
                     onCreateCollection = vm::createCollection,
                     onGoToBrowse = {
                         navController.navigate(TopTab.BROWSE.route) {
@@ -208,7 +212,7 @@ private fun KitabikeedaRoot(vm: MainViewModel = viewModel()) {
                     settings = readerSettings,
                     bookmarks = readerBookmarks,
                     onBack = { navController.popBackStack() },
-                    onSelectChapter = { idx -> vm.setReaderChapter(idx) },
+                    onSelectChapter = { idx, ratio -> vm.setReaderChapter(idx, targetScrollRatio = ratio) },
                     onSaveProgress = vm::saveReaderProgress,
                     onAddBookmark = { chIdx, chTitle, ratio, snippet ->
                         readerState.book?.let { b ->
