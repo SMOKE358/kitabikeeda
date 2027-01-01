@@ -3,6 +3,7 @@ package com.kitabikeeda.app.data.reader
 import com.kitabikeeda.app.model.BookFormat
 import com.kitabikeeda.app.model.Chapter
 import com.kitabikeeda.app.model.ParsedBook
+import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.ByteArrayInputStream
@@ -11,13 +12,18 @@ import java.io.File
 import java.io.InputStream
 import java.io.StringReader
 import java.net.URI
+import java.net.URLDecoder
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * Pure-JVM EPUB parser extracting ordered spine chapters and readable paragraphs.
+ * Splits oversized XHTML spine files into comfortable reading sections so LazyColumn
+ * stays smooth on long classics like Project Gutenberg EPUB3 editions.
  */
 object EpubParser {
+
+    private const val MAX_PARAGRAPHS_PER_SECTION = 120
 
     fun parseFile(file: File, bookId: String, fallbackTitle: String, fallbackAuthor: String): ParsedBook {
         file.inputStream().use { return parseStream(it, bookId, fallbackTitle, fallbackAuthor) }
@@ -33,18 +39,32 @@ object EpubParser {
             var entry = zip.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory) {
-                    val key = normalizeZipPath(entry.name)
-                    val out = ByteArrayOutputStream()
-                    zip.copyTo(out)
-                    entries[key] = out.toByteArray()
+                    val lower = entry.name.lowercase()
+                    // Only load XML/OPF/HTML content into memory (skip huge embedded images/fonts!)
+                    if (lower.endsWith(".xml") ||
+                        lower.endsWith(".opf") ||
+                        lower.endsWith(".xhtml") ||
+                        lower.endsWith(".html") ||
+                        lower.endsWith(".htm")
+                    ) {
+                        val key = normalizeZipPath(entry.name)
+                        val out = ByteArrayOutputStream()
+                        zip.copyTo(out)
+                        entries[key] = out.toByteArray()
+                    }
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
         }
 
+        if (entries.isEmpty()) {
+            throw IllegalStateException("This file is not a readable EPUB archive.")
+        }
+
         val containerXml = entries["meta-inf/container.xml"]?.toString(Charsets.UTF_8)
         val opfPath = containerXml?.let { extractOpfPath(it) }?.let { normalizeZipPath(it) }
+            ?: entries.keys.firstOrNull { it.endsWith(".opf") }
         val opfContent = opfPath?.let { entries[it]?.toString(Charsets.UTF_8) }
 
         var title = fallbackTitle
@@ -60,42 +80,35 @@ object EpubParser {
 
         if (orderedContentPaths.isEmpty()) {
             orderedContentPaths.addAll(
-                entries.keys.filter {
-                    val lower = it.lowercase()
-                    (lower.endsWith(".xhtml") || lower.endsWith(".html") || lower.endsWith(".htm")) &&
-                        !lower.contains("nav.") && !lower.contains("toc.")
+                entries.keys.filter { key ->
+                    (key.endsWith(".xhtml") || key.endsWith(".html") || key.endsWith(".htm")) &&
+                        !isSkippableFile(key)
                 }.sorted()
             )
         }
 
         val chapters = mutableListOf<Chapter>()
-        var chapterIdx = 0
-        for (path in orderedContentPaths) {
+        for (rawPath in orderedContentPaths) {
+            val path = if (entries.containsKey(rawPath)) rawPath else decodePath(rawPath)
+            if (isSkippableFile(path)) continue
             val htmlBytes = entries[path] ?: continue
             val html = htmlBytes.toString(Charsets.UTF_8)
-            val extracted = extractChapterText(html)
-            if (extracted.paragraphs.isEmpty()) continue
-            val totalChars = extracted.paragraphs.sumOf { it.length }
-            // Skip tiny cover-only/copyright stubs when there are multiple chapters
-            if (totalChars < 20 && orderedContentPaths.size > 2) continue
-
-            chapters.add(
-                Chapter(
-                    index = chapterIdx++,
-                    title = extracted.title.ifBlank { "Chapter ${chapterIdx}" },
-                    paragraphs = extracted.paragraphs,
+            val sections = extractSections(html, fallbackTitle = "Section ${chapters.size + 1}")
+            for (section in sections) {
+                val totalChars = section.paragraphs.sumOf { it.length }
+                if (totalChars < 24 && orderedContentPaths.size > 2) continue
+                chapters.add(
+                    Chapter(
+                        index = chapters.size,
+                        title = section.title.ifBlank { "Chapter ${chapters.size + 1}" },
+                        paragraphs = section.paragraphs,
+                    )
                 )
-            )
+            }
         }
 
         if (chapters.isEmpty()) {
-            chapters.add(
-                Chapter(
-                    index = 0,
-                    title = fallbackTitle,
-                    paragraphs = listOf("This EPUB did not contain readable text chapters. Try opening the web version or downloading Plain Text if available."),
-                )
-            )
+            throw IllegalStateException("No readable text chapters were found in this EPUB.")
         }
 
         return ParsedBook(
@@ -107,6 +120,16 @@ object EpubParser {
         )
     }
 
+    private fun isSkippableFile(path: String): Boolean {
+        val name = path.substringAfterLast("/").lowercase()
+        return name == "nav.xhtml" ||
+            name == "toc.xhtml" ||
+            name == "toc.html" ||
+            name.startsWith("wrap0000") ||
+            name == "cover.xhtml" ||
+            name == "cover.html"
+    }
+
     private data class OpfInfo(
         val title: String,
         val author: String,
@@ -115,16 +138,23 @@ object EpubParser {
 
     private fun extractOpfPath(containerXml: String): String? {
         return runCatching {
-            val doc = safeDocumentBuilder().parse(InputSource(StringReader(containerXml)))
-            val nodes = doc.getElementsByTagName("rootfile")
-            if (nodes.length > 0) (nodes.item(0) as? Element)?.getAttribute("full-path") else null
-        }.getOrNull()
+            val doc = safeDocumentBuilder().parse(InputSource(StringReader(stripBom(containerXml))))
+            val nsNodes = doc.getElementsByTagNameNS("*", "rootfile")
+            val el = if (nsNodes.length > 0) {
+                nsNodes.item(0) as? Element
+            } else {
+                val plain = doc.getElementsByTagName("rootfile")
+                if (plain.length > 0) plain.item(0) as? Element else null
+            }
+            el?.getAttribute("full-path")?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: Regex("""full-path\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(containerXml)?.groupValues?.get(1)
     }
 
     private fun parseOpf(opfXml: String, opfPath: String): OpfInfo {
         val baseDir = opfPath.substringBeforeLast("/", missingDelimiterValue = "")
         return runCatching {
-            val doc = safeDocumentBuilder().parse(InputSource(StringReader(opfXml)))
+            val doc = safeDocumentBuilder().parse(InputSource(StringReader(stripBom(opfXml))))
             val title = firstTagText(doc, "title")
             val author = firstTagText(doc, "creator")
 
@@ -135,6 +165,8 @@ object EpubParser {
                 val id = el.getAttribute("id")
                 val href = el.getAttribute("href")
                 val mediaType = el.getAttribute("media-type")
+                val properties = el.getAttribute("properties")
+                if (properties.contains("nav", ignoreCase = true)) continue
                 if (id.isNotBlank() && href.isNotBlank()) {
                     val resolved = resolveRelative(baseDir, href)
                     manifest[id] = resolved to mediaType
@@ -159,7 +191,7 @@ object EpubParser {
         }.getOrDefault(OpfInfo("", "", emptyList()))
     }
 
-    private fun firstTagText(doc: org.w3c.dom.Document, localName: String): String {
+    private fun firstTagText(doc: Document, localName: String): String {
         val list = doc.getElementsByTagNameNS("*", localName)
         return if (list.length > 0) list.item(0).textContent?.trim().orEmpty() else ""
     }
@@ -167,13 +199,23 @@ object EpubParser {
     private fun resolveRelative(baseDir: String, href: String): String {
         val cleanHref = href.substringBefore("#")
         return runCatching {
+            val safeHref = cleanHref.replace(" ", "%20")
             if (baseDir.isBlank()) cleanHref
-            else URI("file:///$baseDir/").resolve(cleanHref).path.removePrefix("/")
+            else URI("file:///${baseDir.replace(" ", "%20")}/").resolve(safeHref).path.removePrefix("/")
         }.getOrDefault(if (baseDir.isBlank()) cleanHref else "$baseDir/$cleanHref")
     }
 
+    private fun decodePath(path: String): String =
+        runCatching { URLDecoder.decode(path, "UTF-8") }.getOrDefault(path).lowercase()
+
     private fun normalizeZipPath(path: String): String =
-        path.replace("\\", "/").trimStart('/').lowercase()
+        runCatching { URLDecoder.decode(path, "UTF-8") }.getOrDefault(path)
+            .replace("\\", "/")
+            .trimStart('/')
+            .lowercase()
+
+    private fun stripBom(text: String): String =
+        if (text.startsWith("\uFEFF")) text.substring(1) else text
 
     private fun safeDocumentBuilder() = DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = true
@@ -187,7 +229,11 @@ object EpubParser {
     internal data class ExtractedChapter(val title: String, val paragraphs: List<String>)
 
     internal fun extractChapterText(rawHtml: String): ExtractedChapter {
-        // Drop scripts, styles, and head section
+        val sections = extractSections(rawHtml, fallbackTitle = "")
+        return sections.firstOrNull() ?: ExtractedChapter("", emptyList())
+    }
+
+    internal fun extractSections(rawHtml: String, fallbackTitle: String): List<ExtractedChapter> {
         val body = Regex("<body[^>]*>([\\s\\S]*?)</body>", RegexOption.IGNORE_CASE)
             .find(rawHtml)?.groupValues?.get(1) ?: rawHtml
 
@@ -197,20 +243,58 @@ object EpubParser {
             .replace(Regex("<svg[^>]*>[\\s\\S]*?</svg>", RegexOption.IGNORE_CASE), "")
             .replace(Regex("<!--[\\s\\S]*?-->"), "")
 
-        val headingMatch = Regex("<h[1-3][^>]*>([\\s\\S]*?)</h[1-3]>", RegexOption.IGNORE_CASE).find(cleaned)
-        val title = headingMatch?.groupValues?.get(1)?.let { stripTagsAndDecode(it) }?.trim().orEmpty()
+        // Inject section markers before major headings so big Gutenberg EPUB3 files split neatly
+        val headingRegex = Regex("<h([1-2])[^>]*>([\\s\\S]*?)</h\\1>", RegexOption.IGNORE_CASE)
+        val marked = headingRegex.replace(cleaned) { match ->
+            val headingText = stripTagsAndDecode(match.groupValues[2]).replace(Regex("\\s+"), " ").trim()
+            if (headingText.isNotBlank()) "\n\n[[KITABI_H]]$headingText\n\n" else "\n\n"
+        }
 
-        val withBreaks = cleaned
+        val withBreaks = marked
             .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("</(p|div|h[1-6]|li|blockquote|section|tr)>", RegexOption.IGNORE_CASE), "\n\n")
 
         val plain = stripTagsAndDecode(withBreaks)
-        val paragraphs = plain
+        val tokens = plain
             .split(Regex("\n\\s*\n+"))
             .map { it.replace(Regex("\\s+"), " ").trim() }
             .filter { it.isNotBlank() }
 
-        return ExtractedChapter(title = title.take(100), paragraphs = paragraphs)
+        val sections = mutableListOf<ExtractedChapter>()
+        var currentTitle = fallbackTitle
+        val buffer = mutableListOf<String>()
+
+        fun flush() {
+            if (buffer.isNotEmpty()) {
+                sections.add(
+                    ExtractedChapter(
+                        title = currentTitle.ifBlank { fallbackTitle }.take(100),
+                        paragraphs = buffer.toList(),
+                    )
+                )
+                buffer.clear()
+            }
+        }
+
+        for (token in tokens) {
+            if (token.startsWith("[[KITABI_H]]")) {
+                val heading = token.removePrefix("[[KITABI_H]]").trim()
+                if (buffer.isNotEmpty()) {
+                    flush()
+                }
+                currentTitle = heading
+            } else {
+                buffer.add(token)
+                if (buffer.size >= MAX_PARAGRAPHS_PER_SECTION) {
+                    val title = currentTitle
+                    flush()
+                    currentTitle = if (title.isNotBlank()) "$title (cont.)" else fallbackTitle
+                }
+            }
+        }
+        flush()
+
+        return sections
     }
 
     private fun stripTagsAndDecode(input: String): String {

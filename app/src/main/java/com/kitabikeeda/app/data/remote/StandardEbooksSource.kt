@@ -8,9 +8,9 @@ import com.kitabikeeda.app.model.SourcePage
 import java.net.URLEncoder
 
 /**
- * Standard Ebooks public-domain source backed by its public Atom feed
- * (new releases) and public catalog search page.
- * Users with a Patrons Circle account can also add the authenticated OPDS URL as a custom source.
+ * Standard Ebooks public-domain catalog backed by its public Atom feed and search page.
+ * Direct automated EPUB downloads are gated behind web verification by standardebooks.org,
+ * so items open cleanly in the browser rather than failing inside the built-in reader.
  */
 class StandardEbooksSource(override val config: SourceConfig) : BookSource {
 
@@ -20,7 +20,7 @@ class StandardEbooksSource(override val config: SourceConfig) : BookSource {
         val feed = OpdsParser.parse(xml, config.id, url)
         return SourcePage(
             sourceId = config.id,
-            books = feed.books,
+            books = feed.books.map { toWebCatalogBook(it) },
             hasNextPage = false,
         )
     }
@@ -47,8 +47,6 @@ class StandardEbooksSource(override val config: SourceConfig) : BookSource {
 
             val title = bookSlug.toDisplayTitle()
             val author = authorSlug.toDisplayTitle()
-            val baseFile = "${authorSlug}_${bookSlug}"
-            val epubUrl = "https://standardebooks.org$path/downloads/$baseFile.epub"
             val coverUrl = "https://standardebooks.org$path/downloads/cover-thumbnail.jpg"
             val pageLink = "https://standardebooks.org$path"
 
@@ -59,14 +57,13 @@ class StandardEbooksSource(override val config: SourceConfig) : BookSource {
                     externalId = path,
                     title = title,
                     authors = listOf(author),
-                    description = "Carefully formatted, proofread public-domain edition from Standard Ebooks.",
+                    description = "Curated public-domain edition from Standard Ebooks. Tap Open on Web to read or download from standardebooks.org.",
                     coverUrl = coverUrl,
-                    subjects = listOf("Public Domain", "Standard Ebooks"),
+                    subjects = listOf("Public Domain", "Web Catalog"),
                     language = "en",
                     webUrl = pageLink,
                     downloads = listOf(
-                        DownloadOption(BookFormat.EPUB, epubUrl, "Compatible EPUB"),
-                        DownloadOption(BookFormat.HTML, "$pageLink/text/single-page", "Single-page XHTML"),
+                        DownloadOption(BookFormat.HTML, "$pageLink/text/single-page", "Open Web Edition"),
                     ),
                     isPublicDomain = true,
                 )
@@ -75,6 +72,15 @@ class StandardEbooksSource(override val config: SourceConfig) : BookSource {
         }
 
         return SourcePage(sourceId = config.id, books = books, hasNextPage = false)
+    }
+
+    private fun toWebCatalogBook(book: Book): Book {
+        val pageLink = book.webUrl ?: return book
+        return book.copy(
+            downloads = listOf(
+                DownloadOption(BookFormat.HTML, "$pageLink/text/single-page", "Open Web Edition"),
+            )
+        )
     }
 
     private fun String.toDisplayTitle(): String = split("-")

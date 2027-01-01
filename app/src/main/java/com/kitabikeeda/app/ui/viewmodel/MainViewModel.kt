@@ -15,12 +15,17 @@ import com.kitabikeeda.app.model.ReaderSettings
 import com.kitabikeeda.app.model.ShelfStatus
 import com.kitabikeeda.app.model.SourceConfig
 import com.kitabikeeda.app.model.SourceType
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -46,6 +51,7 @@ data class ReaderUiState(
     val initialScrollRatio: Float = 0f,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = (application as KitabikeedaApp).repository
@@ -61,6 +67,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val downloadStates: StateFlow<Map<String, DownloadState>> = repo.downloadStates
     val readerSettings: StateFlow<ReaderSettings> = repo.readerSettings
+
+    private val _activeReaderBookId = MutableStateFlow<String?>(null)
+    val readerBookmarks: StateFlow<List<Bookmark>> = _activeReaderBookId
+        .flatMapLatest { id ->
+            if (id.isNullOrBlank()) flowOf(emptyList()) else repo.observeBookmarks(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _browseState = MutableStateFlow(BrowseUiState())
     val browseState: StateFlow<BrowseUiState> = _browseState.asStateFlow()
@@ -80,18 +93,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _storageBytes = MutableStateFlow(0L)
     val storageBytes: StateFlow<Long> = _storageBytes.asStateFlow()
 
+    private var browseJob: Job? = null
+    private var readerJob: Job? = null
+    private var enrichJob: Job? = null
+
     init {
         viewModelScope.launch {
             repo.ensureDefaultsSeeded()
             refreshStorageStats()
-            // Wait briefly for sources Flow to populate, then load first enabled source
-            sources.collect { list ->
-                if (list.isNotEmpty() && _browseState.value.selectedSourceId == null && !_browseState.value.isGlobalMode) {
-                    val first = list.firstOrNull { it.isEnabled } ?: list.first()
-                    _browseState.update { it.copy(selectedSourceId = first.id) }
-                    loadBrowseFeed(first, query = "")
-                }
-            }
+            val list = repo.sources.first { it.isNotEmpty() }
+            val first = list.firstOrNull { it.isEnabled } ?: list.first()
+            _browseState.update { it.copy(selectedSourceId = first.id) }
+            loadBrowseFeed(first, query = "")
         }
     }
 
@@ -99,14 +112,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _snackbarMessage.value = null
     }
 
-    fun postMessage(msg: String) {
-        _snackbarMessage.value = msg
-    }
-
     // --- Browse & Global Search ---
 
     fun selectSource(sourceId: String?) {
         if (sourceId == null) {
+            browseJob?.cancel()
             _browseState.update { it.copy(selectedSourceId = null, isGlobalMode = true, error = null) }
             val q = _browseState.value.query
             if (q.isNotBlank()) runGlobalSearch(q)
@@ -115,6 +125,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val source = sources.value.firstOrNull { it.id == sourceId } ?: return
         _browseState.update { it.copy(selectedSourceId = sourceId, isGlobalMode = false, error = null) }
         loadBrowseFeed(source, _browseState.value.query)
+    }
+
+    fun openSourceInBrowse(sourceId: String) {
+        val source = sources.value.firstOrNull { it.id == sourceId } ?: return
+        _browseState.update { it.copy(selectedSourceId = sourceId, isGlobalMode = false, query = "", error = null) }
+        loadBrowseFeed(source, query = "")
     }
 
     fun updateQuery(query: String) {
@@ -139,7 +155,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadBrowseFeed(source: SourceConfig, query: String) {
-        viewModelScope.launch {
+        browseJob?.cancel()
+        browseJob = viewModelScope.launch {
             _browseState.update { it.copy(isLoading = true, error = null, books = emptyList(), nextPageUrl = null) }
             val result = if (query.isBlank()) {
                 repo.getPopular(source)
@@ -201,12 +218,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isGlobalMode = true,
                     isLoading = false,
                     globalSections = emptyList(),
-                    error = "Enable at least one source in the Sources tab to search.",
+                    error = "Enable at least one source in Sources to search.",
                 )
             }
             return
         }
-        viewModelScope.launch {
+        browseJob?.cancel()
+        browseJob = viewModelScope.launch {
             _browseState.update {
                 it.copy(
                     isGlobalMode = true,
@@ -235,9 +253,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Detail & Library ---
 
     fun openBookDetail(book: Book) {
+        enrichJob?.cancel()
         _selectedBook.value = book
         _selectedBookEnriching.value = true
-        viewModelScope.launch {
+        enrichJob = viewModelScope.launch {
             val enriched = repo.enrichBook(book)
             if (_selectedBook.value?.id == book.id) {
                 _selectedBook.value = enriched
@@ -245,12 +264,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _selectedBookEnriching.value = false
         }
     }
-
-    fun observeLibraryBook(bookId: String): StateFlow<LibraryBook?> =
-        repo.observeLibraryBook(bookId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
-    fun observeBookmarks(bookId: String): StateFlow<List<Bookmark>> =
-        repo.observeBookmarks(bookId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun setShelfStatus(book: Book, status: ShelfStatus) {
         viewModelScope.launch {
@@ -277,12 +290,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteCollection(name: String) {
-        viewModelScope.launch {
-            repo.deleteCollection(name)
-        }
-    }
-
     fun downloadBook(book: Book, option: DownloadOption) {
         viewModelScope.launch {
             _snackbarMessage.value = "Downloading ${option.label}..."
@@ -292,7 +299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshStorageStats()
                 }
                 .onFailure { err ->
-                    _snackbarMessage.value = "Download failed: ${err.message}"
+                    _snackbarMessage.value = err.message ?: "Download failed"
                 }
         }
     }
@@ -308,6 +315,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Reader ---
 
     fun openReader(book: Book, chapterIndex: Int? = null, scrollRatio: Float? = null) {
+        readerJob?.cancel()
+        _activeReaderBookId.value = book.id
         val libEntry = libraryBooks.value.firstOrNull { it.book.id == book.id }
         val startChapter = chapterIndex ?: libEntry?.currentChapterIndex ?: 0
         val startScroll = scrollRatio ?: libEntry?.chapterScrollRatio ?: 0f
@@ -319,7 +328,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             initialScrollRatio = startScroll,
         )
 
-        viewModelScope.launch {
+        readerJob = viewModelScope.launch {
             repo.openBookForReading(book)
                 .onSuccess { parsed ->
                     val clampedChapter = startChapter.coerceIn(0, (parsed.chapters.size - 1).coerceAtLeast(0))
@@ -336,7 +345,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _readerState.value = ReaderUiState(
                         book = book,
                         isLoading = false,
-                        error = err.message ?: "Unable to open book in built-in reader.",
+                        error = err.message ?: "Unable to open this book in the built-in reader.",
                     )
                 }
         }
@@ -393,7 +402,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addCustomSource(name: String, url: String, type: SourceType, description: String) {
         viewModelScope.launch {
             repo.addCustomSource(name, url, type, description)
-                .onSuccess { _snackbarMessage.value = "Added source \"${it.name}\"" }
+                .onSuccess { _snackbarMessage.value = "Added \"${it.name}\"" }
                 .onFailure { _snackbarMessage.value = it.message ?: "Failed to add source" }
         }
     }
@@ -401,7 +410,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun importExtensionRepoUrl(url: String) {
         viewModelScope.launch {
             repo.importExtensionManifestFromUrl(url)
-                .onSuccess { count -> _snackbarMessage.value = "Imported $count source(s) from repository" }
+                .onSuccess { count -> _snackbarMessage.value = "Imported $count source(s)" }
                 .onFailure { _snackbarMessage.value = it.message ?: "Failed to import repository" }
         }
     }
@@ -416,10 +425,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testSource(source: SourceConfig) {
         viewModelScope.launch {
-            _snackbarMessage.value = "Testing ${source.name}..."
+            _snackbarMessage.value = "Checking ${source.name}..."
             repo.testSource(source)
-                .onSuccess { count -> _snackbarMessage.value = "${source.name} is reachable ($count titles fetched)" }
-                .onFailure { err -> _snackbarMessage.value = "${source.name} error: ${err.message}" }
+                .onSuccess { count -> _snackbarMessage.value = "${source.name} is ready ($count titles)" }
+                .onFailure { err -> _snackbarMessage.value = "${source.name}: ${err.message}" }
         }
     }
 

@@ -144,14 +144,16 @@ class BookRepository(context: Context) {
     }
 
     suspend fun downloadBook(book: Book, option: DownloadOption): Result<File> = withContext(Dispatchers.IO) {
-        // Ensure book exists in library so download is tracked across sessions
+        val resolvedBook = if (needsArchiveResolution(book)) enrichBook(book) else book
+        val targetOption = resolvedBook.downloads.firstOrNull { it.format == option.format } ?: option
+
         val existing = libraryDao.getById(book.id)
         if (existing == null) {
-            libraryDao.upsert(LibraryBookEntity.fromBook(book, shelfStatus = ShelfStatus.WANT_TO_READ))
+            libraryDao.upsert(LibraryBookEntity.fromBook(resolvedBook, shelfStatus = ShelfStatus.WANT_TO_READ))
         }
-        val result = downloader.download(book.id, option)
+        val result = downloader.download(book.id, targetOption)
         result.onSuccess { file ->
-            libraryDao.updateLocalFile(book.id, file.absolutePath, option.format.name)
+            libraryDao.updateLocalFile(book.id, file.absolutePath, targetOption.format.name)
         }
         result
     }
@@ -165,43 +167,94 @@ class BookRepository(context: Context) {
     suspend fun openBookForReading(book: Book): Result<ParsedBook> = withContext(Dispatchers.IO) {
         runCatching {
             val existing = libraryDao.getById(book.id)?.toDomain()
-            val localPath = existing?.localFilePath ?: downloader.existingFormatPath(book.id)?.first
-            val localFormat = existing?.localFormat ?: downloader.existingFormatPath(book.id)?.second
+            val candidatePath = existing?.localFilePath ?: downloader.existingFormatPath(book.id)?.first
+            val candidateFormat = existing?.localFormat ?: downloader.existingFormatPath(book.id)?.second
 
-            val targetFile: File
-            val targetFormat: BookFormat
-
-            if (localPath != null && File(localPath).exists() &&
-                (localFormat == BookFormat.EPUB || localFormat == BookFormat.TXT)
+            // 1. Try existing valid local copy first (self-heal if corrupt)
+            if (candidatePath != null && candidateFormat != null &&
+                (candidateFormat == BookFormat.EPUB || candidateFormat == BookFormat.TXT)
             ) {
-                targetFile = File(localPath)
-                targetFormat = localFormat
-            } else {
-                val option = book.downloads.firstOrNull { it.format == BookFormat.EPUB }
-                    ?: book.downloads.firstOrNull { it.format == BookFormat.TXT }
-                    ?: throw IllegalStateException("No downloadable EPUB or TXT format available for this title.")
-                targetFile = downloadBook(book, option).getOrThrow()
-                targetFormat = option.format
+                if (downloader.isValidLocalFile(candidatePath, candidateFormat)) {
+                    val parsedLocal = runCatching {
+                        parseLocalFile(File(candidatePath), candidateFormat, book)
+                    }.getOrNull()
+                    if (parsedLocal != null) {
+                        ensureMarkedReading(book, File(candidatePath), candidateFormat)
+                        return@runCatching parsedLocal
+                    }
+                }
+                // Corrupt or unparseable cached file — remove so we fetch cleanly
+                downloader.deleteFile(candidatePath)
+                libraryDao.updateLocalFile(book.id, null, null)
             }
 
-            // Ensure marked as READING when opened for the first time
-            val latest = libraryDao.getById(book.id)
-            if (latest == null) {
-                libraryDao.upsert(
-                    LibraryBookEntity.fromBook(
-                        book = book,
-                        shelfStatus = ShelfStatus.READING,
-                        localFilePath = targetFile.absolutePath,
-                        localFormat = targetFormat,
-                    )
+            // 2. Always resolve exact filenames for Open Library / Internet Archive before downloading
+            val resolvedBook = if (needsArchiveResolution(book)) enrichBook(book) else book
+            val readableOptions = buildList {
+                resolvedBook.downloads.firstOrNull { it.format == BookFormat.EPUB }?.let(::add)
+                resolvedBook.downloads.firstOrNull { it.format == BookFormat.TXT }?.let(::add)
+            }
+
+            if (readableOptions.isEmpty()) {
+                throw IllegalStateException(
+                    if (!resolvedBook.webUrl.isNullOrBlank())
+                        "This title is only available to read on its website. Tap \"Open on Web\" below."
+                    else
+                        "No downloadable EPUB or Plain Text edition is available for this title."
                 )
-            } else if (latest.shelfStatus == ShelfStatus.WANT_TO_READ.name) {
-                libraryDao.updateShelfStatus(book.id, ShelfStatus.READING.name)
             }
 
-            when (targetFormat) {
-                BookFormat.EPUB -> EpubParser.parseFile(targetFile, book.id, book.title, book.authorText)
-                else -> TextParser.parseFile(targetFile, book.id, book.title, book.authorText)
+            // 3. Try EPUB first, automatically falling back to Plain Text if needed
+            var lastError: Throwable? = null
+            for (option in readableOptions) {
+                val downloadResult = downloadBook(resolvedBook, option)
+                val file = downloadResult.getOrNull()
+                if (file == null) {
+                    lastError = downloadResult.exceptionOrNull()
+                } else {
+                    val parseResult = runCatching {
+                        parseLocalFile(file, option.format, resolvedBook)
+                    }
+                    if (parseResult.isSuccess) {
+                        ensureMarkedReading(resolvedBook, file, option.format)
+                        return@runCatching parseResult.getOrThrow()
+                    } else {
+                        lastError = parseResult.exceptionOrNull()
+                        downloader.deleteFile(file.absolutePath)
+                        libraryDao.updateLocalFile(resolvedBook.id, null, null)
+                    }
+                }
+            }
+
+            throw lastError ?: IllegalStateException("Unable to open this book in the built-in reader.")
+        }
+    }
+
+    private fun needsArchiveResolution(book: Book): Boolean {
+        return book.downloads.any { it.url.contains("archive.org/download/") } &&
+            book.downloads.size <= 2
+    }
+
+    private fun parseLocalFile(file: File, format: BookFormat, book: Book): ParsedBook = when (format) {
+        BookFormat.EPUB -> EpubParser.parseFile(file, book.id, book.title, book.authorText)
+        else -> TextParser.parseFile(file, book.id, book.title, book.authorText)
+    }
+
+    private suspend fun ensureMarkedReading(book: Book, file: File, format: BookFormat) {
+        val latest = libraryDao.getById(book.id)
+        if (latest == null) {
+            libraryDao.upsert(
+                LibraryBookEntity.fromBook(
+                    book = book,
+                    shelfStatus = ShelfStatus.READING,
+                    localFilePath = file.absolutePath,
+                    localFormat = format,
+                )
+            )
+        } else {
+            libraryDao.updateLocalFile(book.id, file.absolutePath, format.name)
+            if (latest.shelfStatus == ShelfStatus.WANT_TO_READ.name) {
+                libraryDao.updateShelfStatus(book.id, ShelfStatus.READING.name)
             }
         }
     }

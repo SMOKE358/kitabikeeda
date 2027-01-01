@@ -4,6 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -61,6 +64,7 @@ private fun KitabikeedaRoot(vm: MainViewModel = viewModel()) {
     val isEnriching by vm.selectedBookEnriching.collectAsStateWithLifecycle()
     val downloadStates by vm.downloadStates.collectAsStateWithLifecycle()
     val readerState by vm.readerState.collectAsStateWithLifecycle()
+    val readerBookmarks by vm.readerBookmarks.collectAsStateWithLifecycle()
     val readerSettings by vm.readerSettings.collectAsStateWithLifecycle()
     val storageBytes by vm.storageBytes.collectAsStateWithLifecycle()
     val message by vm.snackbarMessage.collectAsStateWithLifecycle()
@@ -72,6 +76,7 @@ private fun KitabikeedaRoot(vm: MainViewModel = viewModel()) {
     }
 
     val topRoutes = remember { TopTab.entries.map { it.route }.toSet() }
+    val isReader = currentRoute == NavRoutes.READER
     val showBottomBar = currentRoute in topRoutes
 
     Scaffold(
@@ -106,7 +111,9 @@ private fun KitabikeedaRoot(vm: MainViewModel = viewModel()) {
         NavHost(
             navController = navController,
             startDestination = TopTab.LIBRARY.route,
-            modifier = Modifier.padding(innerPadding),
+            enterTransition = { fadeIn(animationSpec = tween(180)) },
+            exitTransition = { fadeOut(animationSpec = tween(150)) },
+            modifier = if (isReader) Modifier else Modifier.padding(innerPadding),
         ) {
             composable(TopTab.LIBRARY.route) {
                 LibraryScreen(
@@ -146,6 +153,13 @@ private fun KitabikeedaRoot(vm: MainViewModel = viewModel()) {
                     sources = sources,
                     onToggleSource = vm::setSourceEnabled,
                     onTestSource = vm::testSource,
+                    onBrowseSource = { sourceId ->
+                        vm.openSourceInBrowse(sourceId)
+                        navController.navigate(TopTab.BROWSE.route) {
+                            popUpTo(TopTab.LIBRARY.route) { saveState = true }
+                            launchSingleTop = true
+                        }
+                    },
                     onDeleteSource = vm::deleteCustomSource,
                     onAddCustomSource = vm::addCustomSource,
                     onImportRepoUrl = vm::importExtensionRepoUrl,
@@ -157,6 +171,7 @@ private fun KitabikeedaRoot(vm: MainViewModel = viewModel()) {
                 SettingsScreen(
                     readerSettings = readerSettings,
                     storageBytes = storageBytes,
+                    activeSourcesCount = sources.count { it.isEnabled },
                     onUpdateReaderSettings = vm::updateReaderSettings,
                     onClearDownloads = vm::clearAllDownloads,
                 )
@@ -165,7 +180,9 @@ private fun KitabikeedaRoot(vm: MainViewModel = viewModel()) {
             composable(NavRoutes.DETAIL) {
                 val book = selectedBook
                 if (book != null) {
-                    val libEntry by vm.observeLibraryBook(book.id).collectAsStateWithLifecycle()
+                    val libEntry = remember(libraryBooks, book.id) {
+                        libraryBooks.firstOrNull { it.book.id == book.id }
+                    }
                     BookDetailScreen(
                         book = book,
                         libraryBook = libEntry,
@@ -186,12 +203,10 @@ private fun KitabikeedaRoot(vm: MainViewModel = viewModel()) {
             }
 
             composable(NavRoutes.READER) {
-                val activeBookId = readerState.book?.id.orEmpty()
-                val bookmarks by vm.observeBookmarks(activeBookId).collectAsStateWithLifecycle()
                 ReaderScreen(
                     state = readerState,
                     settings = readerSettings,
-                    bookmarks = bookmarks,
+                    bookmarks = readerBookmarks,
                     onBack = { navController.popBackStack() },
                     onSelectChapter = { idx -> vm.setReaderChapter(idx) },
                     onSaveProgress = vm::saveReaderProgress,

@@ -17,7 +17,7 @@ class InternetArchiveSource(override val config: SourceConfig) : BookSource {
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun getPopular(pageUrl: String?): SourcePage {
-        val q = "mediatype:texts AND licenseurl:*publicdomain* AND format:EPUB"
+        val q = "mediatype:texts AND licenseurl:*publicdomain* AND format:EPUB AND NOT collection:sheetmusic"
         return queryArchive(q, sort = "downloads desc")
     }
 
@@ -60,6 +60,7 @@ class InternetArchiveSource(override val config: SourceConfig) : BookSource {
                 publishYear = year,
                 downloadCount = doc.downloads,
                 webUrl = "https://archive.org/details/$id",
+                // Placeholder URL resolved to exact filenames via /metadata/{id} before downloading
                 downloads = listOf(
                     DownloadOption(BookFormat.EPUB, "https://archive.org/download/$id/$id.epub", "EPUB"),
                 ),
@@ -115,8 +116,15 @@ class InternetArchiveSource(override val config: SourceConfig) : BookSource {
                 val meta = metaJson.decodeFromString<IaMetadataResponse>(raw)
                 val out = mutableListOf<DownloadOption>()
 
-                meta.files.firstOrNull {
-                    it.name.endsWith(".epub", ignoreCase = true) && !it.name.contains("_encrypted")
+                // Skip encrypted/LCP EPUBs which cannot be opened in an unencrypted reader
+                meta.files.firstOrNull { file ->
+                    val lower = file.name.lowercase()
+                    val fmt = file.format.lowercase()
+                    lower.endsWith(".epub") &&
+                        !lower.contains("_encrypted") &&
+                        !lower.contains("_lcp") &&
+                        !fmt.contains("encrypted") &&
+                        !fmt.contains("lcp")
                 }?.let { file ->
                     out.add(
                         DownloadOption(
@@ -127,9 +135,10 @@ class InternetArchiveSource(override val config: SourceConfig) : BookSource {
                     )
                 }
 
-                meta.files.firstOrNull {
-                    it.name.endsWith("_djvu.txt", ignoreCase = true) ||
-                        (it.name.endsWith(".txt", ignoreCase = true) && !it.name.contains("meta"))
+                meta.files.firstOrNull { file ->
+                    val lower = file.name.lowercase()
+                    lower.endsWith("_djvu.txt") ||
+                        (lower.endsWith(".txt") && !lower.contains("meta") && !lower.contains("archive_"))
                 }?.let { file ->
                     out.add(
                         DownloadOption(
@@ -140,8 +149,8 @@ class InternetArchiveSource(override val config: SourceConfig) : BookSource {
                     )
                 }
 
-                meta.files.firstOrNull {
-                    it.name.endsWith(".pdf", ignoreCase = true)
+                meta.files.firstOrNull { file ->
+                    file.name.endsWith(".pdf", ignoreCase = true) && !file.name.contains("_encrypted")
                 }?.let { file ->
                     out.add(
                         DownloadOption(

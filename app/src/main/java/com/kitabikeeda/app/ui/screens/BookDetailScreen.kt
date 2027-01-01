@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,10 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,6 +77,7 @@ fun BookDetailScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
+            windowInsets = WindowInsets(0, 0, 0, 0),
             title = { Text("Book Details", style = MaterialTheme.typography.titleLarge) },
             navigationIcon = {
                 IconButton(onClick = onBack) {
@@ -153,6 +156,30 @@ fun BookDetailScreen(
                             }
                         }
                     }
+                    if (libraryBook?.isDownloaded == true) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.CloudDone,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Saved Offline",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                        }
+                    }
                     book.downloadCount?.takeIf { it > 0 }?.let { count ->
                         Text(
                             "$count downloads",
@@ -165,7 +192,7 @@ fun BookDetailScreen(
                             CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                "Refreshing formats...",
+                                "Checking formats...",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -194,7 +221,11 @@ fun BookDetailScreen(
                     contentPadding = PaddingValues(vertical = 14.dp),
                 ) {
                     Icon(
-                        imageVector = if (book.supportsBuiltInReader) Icons.Rounded.MenuBook else Icons.Rounded.OpenInBrowser,
+                        imageVector = if (book.supportsBuiltInReader || libraryBook?.isDownloaded == true) {
+                            Icons.AutoMirrored.Rounded.MenuBook
+                        } else {
+                            Icons.Rounded.OpenInBrowser
+                        },
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -203,7 +234,7 @@ fun BookDetailScreen(
                         when {
                             libraryBook != null && libraryBook.overallProgress > 0f ->
                                 "Continue (${(libraryBook.overallProgress * 100).toInt()}%)"
-                            book.supportsBuiltInReader -> "Read Now"
+                            book.supportsBuiltInReader || libraryBook?.isDownloaded == true -> "Read Now"
                             else -> "Open on Web"
                         }
                     )
@@ -280,15 +311,16 @@ fun BookDetailScreen(
                 }
             }
 
-            // Downloads
-            if (book.downloads.isNotEmpty()) {
+            // Offline Downloads
+            val downloadableOptions = book.downloads.filter { it.format != com.kitabikeeda.app.model.BookFormat.HTML }
+            if (downloadableOptions.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Offline Downloads", style = MaterialTheme.typography.titleLarge)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        book.downloads.forEach { option ->
+                        downloadableOptions.forEach { option ->
                             OutlinedButton(
                                 onClick = { onDownload(option) },
                                 enabled = !isDownloading,

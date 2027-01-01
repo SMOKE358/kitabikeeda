@@ -90,6 +90,7 @@ fun LibraryScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
+            windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
             title = {
                 if (showSearch) {
                     OutlinedTextField(

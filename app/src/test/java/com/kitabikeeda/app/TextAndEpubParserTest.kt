@@ -96,6 +96,64 @@ class TextAndEpubParserTest {
         assertEquals("Chapter Two", parsed.chapters[1].title)
     }
 
+    @Test
+    fun epubParserSplitsMultiHeadingXhtmlAndSkipsToc() {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zip ->
+            zip.addEntry(
+                "META-INF/container.xml",
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+                  <rootfiles>
+                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                  </rootfiles>
+                </container>
+                """.trimIndent()
+            )
+            zip.addEntry(
+                "OEBPS/content.opf",
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Multi Chapter EPUB3</dc:title>
+                    <dc:creator>Test Author</dc:creator>
+                  </metadata>
+                  <manifest>
+                    <item id="nav" href="toc.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                    <item id="body" href="part1.xhtml" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine>
+                    <itemref idref="nav"/>
+                    <itemref idref="body"/>
+                  </spine>
+                </package>
+                """.trimIndent()
+            )
+            zip.addEntry(
+                "OEBPS/toc.xhtml",
+                """<html><body><h1>Table of Contents</h1><p>Should be skipped.</p></body></html>"""
+            )
+            zip.addEntry(
+                "OEBPS/part1.xhtml",
+                """
+                <html><body>
+                  <h2>Chapter I</h2>
+                  <p>It is a truth universally acknowledged that warm tea improves reading.</p>
+                  <h2>Chapter II</h2>
+                  <p>Mr. Bennet opened the library window as the evening breeze rolled in.</p>
+                </body></html>
+                """.trimIndent()
+            )
+        }
+
+        val parsed = EpubParser.parseBytes(baos.toByteArray(), "gutenberg:1342", "Fallback", "Fallback")
+        assertEquals(2, parsed.chapters.size)
+        assertEquals("Chapter I", parsed.chapters[0].title)
+        assertEquals("Chapter II", parsed.chapters[1].title)
+    }
+
     private fun ZipOutputStream.addEntry(name: String, content: String) {
         putNextEntry(ZipEntry(name))
         write(content.toByteArray(Charsets.UTF_8))

@@ -67,11 +67,12 @@ fun BrowseScreen(
     onBookClick: (Book) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
-    val enabledSources = sources.filter { it.isEnabled }
-    val libraryMap = libraryBooks.associateBy { it.book.id }
+    val enabledSources = androidx.compose.runtime.remember(sources) { sources.filter { it.isEnabled } }
+    val libraryMap = androidx.compose.runtime.remember(libraryBooks) { libraryBooks.associateBy { it.book.id } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
+            windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
             title = {
                 Column {
                     Text("Browse", style = MaterialTheme.typography.headlineMedium)
